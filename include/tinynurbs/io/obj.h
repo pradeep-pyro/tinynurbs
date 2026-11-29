@@ -14,7 +14,10 @@
 #include "../util/util.h"
 #include "glm/glm.hpp"
 #include <algorithm>
+#include <cmath>
 #include <fstream>
+#include <limits>
+#include <stdexcept>
 #include <sstream>
 
 namespace tinynurbs
@@ -24,6 +27,95 @@ namespace tinynurbs
 
 namespace internal
 {
+
+template <typename T> T readOBJNumber(const std::string &token, const std::locale &locale)
+{
+    std::istringstream input(token);
+    input.imbue(locale);
+    T value;
+    if (!(input >> value) || !input.eof())
+    {
+        throw std::runtime_error("Invalid OBJ number: " + token);
+    }
+    return value;
+}
+
+inline size_t readOBJIndex(const std::string &token, size_t vertex_count)
+{
+    const long long index = readOBJNumber<long long>(token, std::locale::classic());
+    if (index > 0 && static_cast<unsigned long long>(index) <=
+                         std::numeric_limits<size_t>::max())
+    {
+        return static_cast<size_t>(index) - 1;
+    }
+    if (index < 0)
+    {
+        const auto distance = static_cast<unsigned long long>(-(index + 1)) + 1;
+        if (distance <= vertex_count)
+        {
+            return vertex_count - static_cast<size_t>(distance);
+        }
+    }
+    throw std::runtime_error("Invalid OBJ vertex index: " + token);
+}
+
+inline size_t objControlPointCount(size_t knot_count, unsigned int degree)
+{
+    if (knot_count <= degree || knot_count - degree - 1 <= degree)
+    {
+        throw std::runtime_error("Invalid OBJ knot count for degree");
+    }
+    return knot_count - degree - 1;
+}
+
+inline void checkOBJIndices(const std::vector<size_t> &indices, size_t expected, size_t vertices)
+{
+    if (indices.size() != expected ||
+        std::any_of(indices.begin(), indices.end(), [vertices](size_t i) { return i >= vertices; }))
+    {
+        throw std::runtime_error("Invalid OBJ control point indices");
+    }
+}
+
+template <typename T>
+void readOBJVertex(std::istream &line, std::vector<glm::vec<3, T>> &points,
+                   std::vector<T> &weights)
+{
+    glm::vec<3, T> point;
+    if (!(line >> point.x >> point.y >> point.z))
+    {
+        throw std::runtime_error("Incomplete OBJ vertex");
+    }
+    T weight = T(1);
+    std::string token;
+    if (line >> token && token.front() != '#')
+    {
+        weight = readOBJNumber<T>(token, line.getloc());
+    }
+    points.push_back(point);
+    weights.push_back(weight);
+}
+
+class OBJStreamFormat
+{
+    std::ostream &stream_;
+    std::streamsize precision_;
+    std::ios_base::fmtflags flags_;
+
+public:
+    OBJStreamFormat(std::ostream &stream, std::streamsize precision)
+        : stream_(stream), precision_(stream.precision()), flags_(stream.flags())
+    {
+        stream_.precision(precision);
+        stream_.unsetf(std::ios_base::floatfield);
+    }
+
+    ~OBJStreamFormat()
+    {
+        stream_.precision(precision_);
+        stream_.flags(flags_);
+    }
+};
 
 /**
  * Read rational curve data from a Wavefront OBJ stream.
@@ -41,18 +133,19 @@ void curveReadOBJ(std::istream &is, unsigned int &deg, std::vector<T> &knots,
     T knot_min = 0, knot_max = 1;
     std::vector<glm::vec<3, T>> ctrl_pts_buf;
     std::vector<T> weights_buf;
-    std::vector<int> indices;
+    std::vector<size_t> indices;
     std::vector<T> temp_knots;
 
     std::string start, token, sline;
     std::istringstream ssline;
+    ssline.imbue(is.getloc());
 
     struct ToParse
     {
         bool deg, cstype, curv, parm;
     };
 
-    ToParse parsed;
+    ToParse parsed{};
 
     while (std::getline(is, sline))
     {
@@ -60,20 +153,15 @@ void curveReadOBJ(std::istream &is, unsigned int &deg, std::vector<T> &knots,
         {
             continue;
         }
+        ssline.clear();
         ssline.str(sline);
-        ssline >> start;
+        if (!(ssline >> start))
+        {
+            continue;
+        }
         if (start == "v")
         {
-            std::vector<double> four_coords;
-            four_coords.resize(4, 0.0);
-            four_coords[3] = 1.0;
-            int index = 0;
-            while (ssline && index <= 3)
-            {
-                ssline >> four_coords[index++];
-            }
-            ctrl_pts_buf.emplace_back(four_coords[0], four_coords[1], four_coords[2]);
-            weights_buf.push_back(four_coords[3]);
+            readOBJVertex(ssline, ctrl_pts_buf, weights_buf);
         }
         else if (start == "cstype")
         {
@@ -97,13 +185,12 @@ void curveReadOBJ(std::istream &is, unsigned int &deg, std::vector<T> &knots,
         }
         else if (start == "deg")
         {
-            ssline >> deg;
-            parsed.deg = true;
+            parsed.deg = static_cast<bool>(ssline >> deg);
         }
         else if (start == "curv")
         {
-            ssline >> knot_min >> knot_max;
-            while (ssline >> token)
+            parsed.curv = static_cast<bool>(ssline >> knot_min >> knot_max);
+            while (ssline >> token && token.front() != '#')
             {
                 if (token == "\\")
                 {
@@ -113,17 +200,16 @@ void curveReadOBJ(std::istream &is, unsigned int &deg, std::vector<T> &knots,
                 }
                 else
                 {
-                    indices.push_back(std::stof(token));
+                    indices.push_back(readOBJIndex(token, ctrl_pts_buf.size()));
                 }
             }
-            parsed.curv = true;
         }
         else if (start == "parm")
         {
             ssline >> start;
             if (start == "u")
             {
-                while (ssline >> token)
+                while (ssline >> token && token.front() != '#')
                 {
                     if (token == "\\")
                     {
@@ -133,7 +219,7 @@ void curveReadOBJ(std::istream &is, unsigned int &deg, std::vector<T> &knots,
                     }
                     else
                     {
-                        temp_knots.push_back(std::stof(token));
+                        temp_knots.push_back(readOBJNumber<T>(token, ssline.getloc()));
                     }
                 }
             }
@@ -164,17 +250,16 @@ void curveReadOBJ(std::istream &is, unsigned int &deg, std::vector<T> &knots,
         throw std::runtime_error("'parm' line missing/incomplete in file");
     }
 
-    int num_knots = temp_knots.size();
-    int num_cp = num_knots - deg - 1;
+    const size_t num_cp = objControlPointCount(temp_knots.size(), deg);
+    checkOBJIndices(indices, num_cp, ctrl_pts_buf.size());
 
     ctrlPts.resize(num_cp);
     weights.resize(num_cp);
     size_t num = 0;
-    for (int i = 0; i < num_cp; ++i)
+    for (size_t i = 0; i < num_cp; ++i)
     {
-        assert(i < ctrlPts.size());
-        ctrlPts[i] = ctrl_pts_buf[indices[num] - 1];
-        weights[i] = weights_buf[indices[num] - 1];
+        ctrlPts[i] = ctrl_pts_buf[indices[num]];
+        weights[i] = weights_buf[indices[num]];
         ++num;
     }
 
@@ -202,40 +287,32 @@ void surfaceReadOBJ(std::istream &is, unsigned int &deg_u, unsigned int &deg_v,
 
     std::vector<glm::vec<3, T>> ctrl_pts_buf;
     std::vector<T> weights_buf;
-    std::vector<int> indices;
+    std::vector<size_t> indices;
     std::vector<T> temp_uknots;
     std::vector<T> temp_vknots;
 
     std::string start, token, sline;
     std::istringstream ssline;
+    ssline.imbue(is.getloc());
 
     struct ToParse
     {
         bool deg, cstype, surf, parm;
     };
 
-    ToParse parsed;
+    ToParse parsed{};
 
     while (std::getline(is, sline))
     {
-        if (sline.size() == 0)
-        {
-            break;
-        }
+        ssline.clear();
         ssline.str(sline);
-        ssline >> start;
+        if (!(ssline >> start))
+        {
+            continue;
+        }
         if (start == "v")
         {
-            std::vector<double> four_coords;
-            four_coords.resize(4);
-            four_coords[3] = 1.0;
-            int index = 0;
-            while (ssline && index <= 3)
-            {
-                ssline >> four_coords[index++];
-            }
-            ctrl_pts_buf.emplace_back(four_coords[0], four_coords[1], four_coords[2]);
-            weights_buf.push_back(four_coords[3]);
+            readOBJVertex(ssline, ctrl_pts_buf, weights_buf);
         }
         else if (start == "cstype")
         {
@@ -259,13 +336,12 @@ void surfaceReadOBJ(std::istream &is, unsigned int &deg_u, unsigned int &deg_v,
         }
         else if (start == "deg")
         {
-            ssline >> deg_u >> deg_v;
-            parsed.deg = true;
+            parsed.deg = static_cast<bool>(ssline >> deg_u >> deg_v);
         }
         else if (start == "surf")
         {
-            ssline >> uknot_min >> uknot_max >> vknot_min >> vknot_max;
-            while (ssline >> token)
+            parsed.surf = static_cast<bool>(ssline >> uknot_min >> uknot_max >> vknot_min >> vknot_max);
+            while (ssline >> token && token.front() != '#')
             {
                 if (token == "\\")
                 {
@@ -275,17 +351,16 @@ void surfaceReadOBJ(std::istream &is, unsigned int &deg_u, unsigned int &deg_v,
                 }
                 else
                 {
-                    indices.push_back(std::stof(token));
+                    indices.push_back(readOBJIndex(token, ctrl_pts_buf.size()));
                 }
             }
-            parsed.surf = true;
         }
         else if (start == "parm")
         {
             ssline >> start;
             if (start == "u")
             {
-                while (ssline >> token)
+                while (ssline >> token && token.front() != '#')
                 {
                     if (token == "\\")
                     {
@@ -295,13 +370,13 @@ void surfaceReadOBJ(std::istream &is, unsigned int &deg_u, unsigned int &deg_v,
                     }
                     else
                     {
-                        temp_uknots.push_back(std::stof(token));
+                        temp_uknots.push_back(readOBJNumber<T>(token, ssline.getloc()));
                     }
                 }
             }
             else if (start == "v")
             {
-                while (ssline >> token)
+                while (ssline >> token && token.front() != '#')
                 {
                     if (token == "\\")
                     {
@@ -311,7 +386,7 @@ void surfaceReadOBJ(std::istream &is, unsigned int &deg_u, unsigned int &deg_v,
                     }
                     else
                     {
-                        temp_vknots.push_back(std::stof(token));
+                        temp_vknots.push_back(readOBJNumber<T>(token, ssline.getloc()));
                     }
                 }
             }
@@ -342,21 +417,23 @@ void surfaceReadOBJ(std::istream &is, unsigned int &deg_u, unsigned int &deg_v,
         throw std::runtime_error("'parm' line missing/incomplete in file");
     }
 
-    int num_knots_u = temp_uknots.size();
-    int num_knots_v = temp_vknots.size();
-    int num_cp_u = num_knots_u - deg_u - 1;
-    int num_cp_v = num_knots_v - deg_v - 1;
+    const size_t num_cp_u = objControlPointCount(temp_uknots.size(), deg_u);
+    const size_t num_cp_v = objControlPointCount(temp_vknots.size(), deg_v);
+    if (num_cp_u > indices.size() / num_cp_v)
+    {
+        throw std::runtime_error("Incomplete OBJ surface control point grid");
+    }
+    checkOBJIndices(indices, num_cp_u * num_cp_v, ctrl_pts_buf.size());
 
     ctrlPts.resize(num_cp_u, num_cp_v);
     weights.resize(num_cp_u, num_cp_v);
     size_t num = 0;
-    for (int j = 0; j < num_cp_v; ++j)
+    for (size_t j = 0; j < num_cp_v; ++j)
     {
-        for (int i = 0; i < num_cp_u; ++i)
+        for (size_t i = 0; i < num_cp_u; ++i)
         {
-            assert(i < ctrlPts.rows() && j < ctrlPts.cols());
-            ctrlPts(i, j) = ctrl_pts_buf[indices[num] - 1];
-            weights(i, j) = weights_buf[indices[num] - 1];
+            ctrlPts(i, j) = ctrl_pts_buf[indices[num]];
+            weights(i, j) = weights_buf[indices[num]];
             ++num;
         }
     }
@@ -379,6 +456,7 @@ void curveSaveOBJ(std::ostream &os, unsigned int degree, const std::vector<T> &k
                   const std::vector<glm::vec<3, T>> &ctrlPts, const std::vector<T> &weights,
                   bool rational)
 {
+    const OBJStreamFormat format(os, std::numeric_limits<T>::max_digits10);
     using std::endl;
 
     for (int i = 0; i < ctrlPts.size(); ++i)
@@ -429,6 +507,7 @@ void surfaceSaveOBJ(std::ostream &os, unsigned int deg_u, unsigned int deg_v,
                     const array2<glm::vec<3, T>> &ctrlPts, const array2<T> &weights, bool rational)
 {
 
+    const OBJStreamFormat format(os, std::numeric_limits<T>::max_digits10);
     using std::endl;
 
     if (ctrlPts.rows() == 0 || ctrlPts.cols() == 0)

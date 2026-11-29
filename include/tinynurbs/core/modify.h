@@ -13,6 +13,8 @@
 #include <tinynurbs/core/curve.h>
 #include <tinynurbs/core/surface.h>
 #include <tinynurbs/util/util.h>
+#include <algorithm>
+#include <stdexcept>
 #include <tuple>
 #include <vector>
 
@@ -23,6 +25,24 @@ namespace tinynurbs
 
 namespace internal
 {
+
+// Modification requires a parameter strictly inside the active domain.
+template <typename T>
+unsigned int modificationMultiplicity(unsigned int degree, const std::vector<T> &knots, T u)
+{
+    if (knots.size() < 2 * static_cast<size_t>(degree) + 2 ||
+        !(knots[degree] < u && u < knots[knots.size() - degree - 1]))
+    {
+        throw std::invalid_argument("Knot modification requires an interior parameter");
+    }
+    const auto range = std::equal_range(knots.begin(), knots.end(), u);
+    const auto count = range.second - range.first;
+    if (count > degree)
+    {
+        throw std::invalid_argument("Knot multiplicity exceeds degree");
+    }
+    return static_cast<unsigned int>(count);
+}
 
 /**
  * Insert knots in the curve
@@ -39,16 +59,15 @@ void curveKnotInsert(unsigned int deg, const std::vector<T> &knots,
                      const std::vector<glm::vec<dim, T>> &cp, T u, unsigned int r,
                      std::vector<T> &new_knots, std::vector<glm::vec<dim, T>> &new_cp)
 {
+    unsigned int s = modificationMultiplicity(deg, knots, u);
     int k = findSpan(deg, knots, u);
-    unsigned int s = knotMultiplicity(knots, u);
-    assert(s <= deg); // Multiplicity cannot be greater than degree
     if (s == deg)
     {
         new_knots = knots;
         new_cp = cp;
         return;
     }
-    if ((r + s) > deg)
+    if (r > deg - s)
     {
         r = deg - s;
     }
@@ -119,16 +138,15 @@ void surfaceKnotInsert(unsigned int degree, const std::vector<T> &knots,
                        const array2<glm::vec<dim, T>> &cp, T knot, unsigned int r, bool along_u,
                        std::vector<T> &new_knots, array2<glm::vec<dim, T>> &new_cp)
 {
+    unsigned int s = modificationMultiplicity(degree, knots, knot);
     int span = findSpan(degree, knots, knot);
-    unsigned int s = knotMultiplicity(knots, knot);
-    assert(s <= degree);  // Knot multiplicity cannot be greater than degree
     if (s == degree)
     {
         new_cp = cp;
         new_knots = knots;
         return;
     }
-    if ((r + s) > degree)
+    if (r > degree - s)
     {
         r = degree - s;
     }
@@ -267,8 +285,8 @@ void curveSplit(unsigned int degree, const std::vector<T> &knots,
     std::vector<T> tmp_knots;
     std::vector<glm::vec<dim, T>> tmp_cp;
 
+    int r = degree - modificationMultiplicity(degree, knots, u);
     int span = findSpan(degree, knots, u);
-    int r = degree - knotMultiplicity(knots, u);
 
     internal::curveKnotInsert(degree, knots, control_points, u, r, tmp_knots, tmp_cp);
 
@@ -325,8 +343,8 @@ void surfaceSplit(unsigned int degree, const std::vector<T> &knots,
     std::vector<T> tmp_knots;
     array2<glm::vec<dim, T>> tmp_cp;
 
+    unsigned int r = degree - modificationMultiplicity(degree, knots, param);
     int span = findSpan(degree, knots, param);
-    unsigned int r = degree - knotMultiplicity(knots, param);
     internal::surfaceKnotInsert(degree, knots, control_points, param, r, along_u, tmp_knots,
                                 tmp_cp);
 
