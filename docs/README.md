@@ -144,6 +144,20 @@ parm v 0 0 0 0 1 1 1 1
 end
 ```
 
+### Parameter and knot conventions
+
+Knot insertion and splitting expect a valid curve or surface and a parameter strictly
+inside the active knot domain. A parameter outside that interval, or one whose
+multiplicity exceeds the degree, raises `std::invalid_argument`. Insertion at an
+interior knot whose multiplicity equals the degree returns the original geometry.
+Modification uses equality of stored knot values. The public `knotMultiplicity`
+query retains its epsilon-based behavior.
+
+A valid knot vector is finite and nondecreasing. It has at least degree plus one
+control points along its axis and nonzero spans at both active domain boundaries.
+A surface normal is unit length at regular points. If the computed tangents are
+linearly dependent, the normal is the zero vector.
+
 ## Primary Reference
 
 - "The NURBS Book," Les Piegl and Wayne Tiller, Springer-Verlag, 1995.

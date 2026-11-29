@@ -10,6 +10,7 @@
 
 #include "../util/array2.h"
 #include "../util/util.h"
+#include <algorithm>
 #include <vector>
 
 namespace tinynurbs
@@ -20,7 +21,7 @@ namespace tinynurbs
  * @param[in] degree Degree of the curve.
  * @param[in] knots Knot vector of the curve.
  * @param[in] u Parameter value.
- * @return Span index into the knot vector such that (span - 1) < u <= span
+ * @return Span index into the knot vector such that knots[span] <= u < knots[span + 1] in the interior
 */
 template <typename T> int findSpan(unsigned int degree, const std::vector<T> &knots, T u)
 {
@@ -29,7 +30,7 @@ template <typename T> int findSpan(unsigned int degree, const std::vector<T> &kn
     assert(n >= 0);
 
     // For values of u that lies outside the domain
-    if (u >= knots[n + 1])
+    if (!(u < knots[n + 1]))
     {
         return n;
     }
@@ -38,24 +39,8 @@ template <typename T> int findSpan(unsigned int degree, const std::vector<T> &kn
         return degree;
     }
 
-    // Binary search
-    // TODO: Replace this with std::lower_bound
-    int low = degree;
-    int high = n + 1;
-    int mid = (int)std::floor((low + high) / 2.0);
-    while (u < knots[mid] || u >= knots[mid + 1])
-    {
-        if (u < knots[mid])
-        {
-            high = mid;
-        }
-        else
-        {
-            low = mid;
-        }
-        mid = (int)std::floor((low + high) / 2.0);
-    }
-    return mid;
+    const auto next = std::upper_bound(knots.begin() + degree, knots.begin() + n + 1, u);
+    return static_cast<int>(next - knots.begin()) - 1;
 }
 
 /**
@@ -70,7 +55,7 @@ template <typename T> T bsplineOneBasis(int i, unsigned int deg, const std::vect
 {
     int m = static_cast<int>(U.size()) - 1;
     // Special case
-    if ((i == 0 && close(u, U[0])) || (i == m - deg - 1 && close(u, U[m])))
+    if ((i == 0 && u == U[0]) || (i == m - deg - 1 && u == U[m]))
     {
         return 1.0;
     }
@@ -80,7 +65,7 @@ template <typename T> T bsplineOneBasis(int i, unsigned int deg, const std::vect
         return 0.0;
     }
     // Initialize zeroth-degree functions
-    std::vector<double> N;
+    std::vector<T> N;
     N.resize(deg + 1);
     for (int j = 0; j <= static_cast<int>(deg); j++)
     {
@@ -89,21 +74,22 @@ template <typename T> T bsplineOneBasis(int i, unsigned int deg, const std::vect
     // Compute triangular table
     for (int k = 1; k <= static_cast<int>(deg); k++)
     {
-        T saved = (util::close(N[0], 0.0)) ? 0.0 : ((u - U[i]) * N[0]) / (U[i + k] - U[i]);
+        T saved = U[i + k] == U[i] ? T(0) : ((u - U[i]) / (U[i + k] - U[i])) * N[0];
         for (int j = 0; j < static_cast<int>(deg) - k + 1; j++)
         {
             T Uleft = U[i + j + 1];
             T Uright = U[i + j + k + 1];
-            if (util::close(N[j + 1], 0.0))
+            if (Uright == Uleft)
             {
                 N[j] = saved;
                 saved = 0.0;
             }
             else
             {
-                T temp = N[j + 1] / (Uright - Uleft);
-                N[j] = saved + (Uright - u) * temp;
-                saved = (u - Uleft) * temp;
+                const T width = Uright - Uleft;
+                const T next = N[j + 1];
+                N[j] = saved + ((Uright - u) / width) * next;
+                saved = ((u - Uleft) / width) * next;
             }
         }
     }
@@ -126,7 +112,7 @@ std::vector<T> bsplineBasis(unsigned int deg, int span, const std::vector<T> &kn
     std::vector<T> left, right;
     left.resize(deg + 1, static_cast<T>(0.0));
     right.resize(deg + 1, static_cast<T>(0.0));
-    T saved = 0.0, temp = 0.0;
+    T saved = 0.0;
 
     N[0] = 1.0;
 
@@ -137,9 +123,10 @@ std::vector<T> bsplineBasis(unsigned int deg, int span, const std::vector<T> &kn
         saved = 0.0;
         for (int r = 0; r < j; r++)
         {
-            temp = N[r] / (right[r + 1] + left[j - r]);
-            N[r] = saved + right[r + 1] * temp;
-            saved = left[j - r] * temp;
+            const T width = knots[span + r + 1] - knots[span + r + 1 - j];
+            const T basis = N[r];
+            N[r] = saved + (right[r + 1] / width) * basis;
+            saved = (left[j - r] / width) * basis;
         }
         N[j] = saved;
     }
@@ -162,7 +149,7 @@ array2<T> bsplineDerBasis(unsigned int deg, int span, const std::vector<T> &knot
     std::vector<T> left, right;
     left.resize(deg + 1, 0.0);
     right.resize(deg + 1, 0.0);
-    T saved = 0.0, temp = 0.0;
+    T saved = 0.0;
 
     array2<T> ndu(deg + 1, deg + 1);
     ndu(0, 0) = 1.0;
@@ -176,11 +163,11 @@ array2<T> bsplineDerBasis(unsigned int deg, int span, const std::vector<T> &knot
         for (int r = 0; r < j; r++)
         {
             // Lower triangle
-            ndu(j, r) = right[r + 1] + left[j - r];
-            temp = ndu(r, j - 1) / ndu(j, r);
+            ndu(j, r) = knots[span + r + 1] - knots[span + r + 1 - j];
             // Upper triangle
-            ndu(r, j) = saved + right[r + 1] * temp;
-            saved = left[j - r] * temp;
+            const T basis = ndu(r, j - 1);
+            ndu(r, j) = saved + (right[r + 1] / ndu(j, r)) * basis;
+            saved = (left[j - r] / ndu(j, r)) * basis;
         }
 
         ndu(j, j) = saved;

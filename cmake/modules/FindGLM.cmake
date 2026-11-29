@@ -52,7 +52,6 @@ IF(GLM_ROOT_DIR)
     SET(_glm_HEADER_SEARCH_DIRS "${GLM_ROOT_DIR}"
                                 "${GLM_ROOT_DIR}/include"
                                  ${_glm_HEADER_SEARCH_DIRS})
-    message("test1: ${GLM_ROOT_DIR}/include")
 ENDIF(GLM_ROOT_DIR)
 
 # locate header

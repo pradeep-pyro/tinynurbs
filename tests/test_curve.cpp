@@ -140,3 +140,105 @@ TEST_CASE("curveReadOBJ and curveSaveOBJ (non-rational)", "[curve, non-rational,
         REQUIRE(crv.control_points[i].y == Approx(read_crv.control_points[i].y));
     }
 }
+TEST_CASE("Modification distinguishes adjacent floating-point knots", "[curve, modify]")
+{
+    const tinynurbs::Curve3d curve(1, {0, 0, 0.25, 1, 1},
+                                    {{0, 0, 0}, {1, 1, 0}, {2, 0, 0}});
+    const double knot = std::nextafter(0.25, 1.0);
+    REQUIRE(tinynurbs::knotMultiplicity(curve.knots, knot) == 1);
+    const auto inserted = tinynurbs::curveKnotInsert(curve, knot);
+    REQUIRE(inserted.knots.size() == curve.knots.size() + 1);
+    REQUIRE(inserted.knots[2] == 0.25);
+    REQUIRE(inserted.knots[3] == knot);
+
+    const auto pieces = tinynurbs::curveSplit(curve, knot);
+    const auto &left = std::get<0>(pieces);
+    const auto &right = std::get<1>(pieces);
+    REQUIRE(tinynurbs::curveIsValid(left));
+    REQUIRE(tinynurbs::curveIsValid(right));
+    for (double u : {0.0, 0.125, 0.25, knot, 0.75, 1.0})
+    {
+        const auto expected = tinynurbs::curvePoint(curve, u);
+        REQUIRE(glm::length(tinynurbs::curvePoint(inserted, u) - expected) < 1e-14);
+        REQUIRE(glm::length(tinynurbs::curvePoint(u <= knot ? left : right, u) - expected) < 1e-14);
+    }
+    REQUIRE(glm::length(tinynurbs::curvePoint(left, knot) -
+                        tinynurbs::curvePoint(right, knot)) < 1e-14);
+
+    REQUIRE_THROWS_AS(tinynurbs::curveKnotInsert(curve, 0.0), std::invalid_argument);
+    REQUIRE_THROWS_AS(tinynurbs::curveSplit(curve, 1.0), std::invalid_argument);
+    REQUIRE_THROWS_AS(tinynurbs::curveSplit(curve, -0.1), std::invalid_argument);
+    REQUIRE_THROWS_AS(tinynurbs::curveKnotInsert(curve, std::numeric_limits<double>::quiet_NaN()),
+                      std::invalid_argument);
+
+    auto discontinuous = curve;
+    discontinuous.knots.insert(discontinuous.knots.begin() + 2, 0.25);
+    discontinuous.control_points.push_back(glm::dvec3(3, 0, 0));
+    REQUIRE(tinynurbs::curveIsValid(discontinuous));
+    REQUIRE_THROWS_AS(tinynurbs::curveSplit(discontinuous, 0.25), std::invalid_argument);
+}
+
+TEST_CASE("Curve validation rejects invalid knot domains", "[curve, check]")
+{
+    tinynurbs::RationalCurve3d curve(1, {0, 0, 0.25, 1, 1},
+                                    {{0, 0, 0}, {1, 0, 0}, {2, 0, 0}}, {1, 1, 1});
+    REQUIRE(tinynurbs::curveIsValid(curve));
+    curve.knots = {0, 0, 1, 0.25, 1};
+    REQUIRE_FALSE(tinynurbs::curveIsValid(curve));
+    curve.knots = {0, 0, 0, 1, 1};
+    REQUIRE_FALSE(tinynurbs::curveIsValid(curve));
+    curve.knots = {0, 0, 0.25, 1, std::numeric_limits<double>::infinity()};
+    REQUIRE_FALSE(tinynurbs::curveIsValid(curve));
+    curve.knots = {0, 0, std::numeric_limits<double>::quiet_NaN(), 1, 1};
+    REQUIRE_FALSE(tinynurbs::curveIsValid(curve));
+    REQUIRE_FALSE(tinynurbs::curveIsValid(
+        tinynurbs::Curve3d(2, {0, 0, 1, 1}, {{0, 0, 0}})));
+}
+
+TEST_CASE("Curve OBJ preserves double precision and validates indices", "[curve, obj]")
+{
+    const double knot = std::nextafter(0.25, 1.0);
+    const tinynurbs::RationalCurve3d curve(
+        1, {0, 0, 0.25, knot, 1, 1},
+        {{0, 0, 0}, {knot, 1, 0}, {2, knot, 0}, {3, 0, 0}}, {1, knot, 1, 1});
+    std::stringstream stream;
+    stream.precision(3);
+    stream.setf(std::ios::fixed, std::ios::floatfield);
+    tinynurbs::curveSaveOBJ(stream, curve);
+    REQUIRE(stream.precision() == 3);
+    REQUIRE((stream.flags() & std::ios::floatfield) == std::ios::fixed);
+    const auto restored = tinynurbs::curveReadOBJ<double>(stream);
+    REQUIRE(restored.knots == curve.knots);
+    REQUIRE(restored.control_points == curve.control_points);
+    REQUIRE(restored.weights == curve.weights);
+
+    const std::string prefix = "v 0 0 0\nv 1 0 0\ncstype bspline\ndeg 1\ncurv 0 1 ";
+    for (const char *indices : {"1", "1 3", "0 2", "1.5 2", "1 2 2", "-3 -1"})
+    {
+        std::istringstream invalid(prefix + indices + "\nparm u 0 0 1 1\nend\n");
+        REQUIRE_THROWS_AS(tinynurbs::curveReadOBJ<double>(invalid), std::runtime_error);
+    }
+
+    std::istringstream relative(prefix + "-2 -1 # relative indices\nparm u 0 0 1 1\nend\n");
+    const auto relative_curve = tinynurbs::curveReadOBJ<double>(relative);
+    REQUIRE(relative_curve.control_points[1].x == 1.0);
+    REQUIRE(relative_curve.weights == std::vector<double>{1, 1});
+}
+
+TEST_CASE("Basis evaluation remains finite on a subnormal knot span", "[curve, evaluate]")
+{
+    const double width = 1e-310;
+    const double u = width / 2;
+    const tinynurbs::Curve3d curve(1, {0, 0, width, width}, {{0, 0, 0}, {2, 0, 0}});
+    REQUIRE(tinynurbs::curveIsValid(curve));
+    REQUIRE(tinynurbs::bsplineOneBasis(1, 1, curve.knots, u) == Approx(0.5));
+    REQUIRE(tinynurbs::curvePoint(curve, u).x == Approx(1.0));
+    REQUIRE(tinynurbs::curveDerivatives(curve, 0, u)[0].x == Approx(1.0));
+}
+
+TEST_CASE("Span lookup selects the right-hand span at an interior knot", "[curve, evaluate]")
+{
+    const std::vector<double> knots{0, 0, 0.5, 0.5, 1, 1};
+    REQUIRE(tinynurbs::findSpan(1, knots, std::nextafter(0.5, 0.0)) == 1);
+    REQUIRE(tinynurbs::findSpan(1, knots, 0.5) == 3);
+}

@@ -13,6 +13,7 @@
 #include "glm/glm.hpp"
 #include "surface.h"
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <vector>
 
@@ -34,7 +35,8 @@ namespace internal
  */
 inline bool isValidRelation(unsigned int degree, size_t num_knots, size_t num_ctrl_pts)
 {
-    return (num_knots - degree - 1) == num_ctrl_pts;
+    return num_ctrl_pts > degree && num_knots > degree &&
+           num_knots - degree - 1 == num_ctrl_pts;
 }
 
 /**
@@ -45,7 +47,15 @@ inline bool isValidRelation(unsigned int degree, size_t num_knots, size_t num_ct
  */
 template <typename T> bool isKnotVectorMonotonic(const std::vector<T> &knots)
 {
-    return std::is_sorted(knots.begin(), knots.end());
+    return std::all_of(knots.begin(), knots.end(), [](T knot) { return std::isfinite(knot); }) &&
+           std::is_sorted(knots.begin(), knots.end());
+}
+
+template <typename T>
+bool isValidKnotVector(unsigned int degree, const std::vector<T> &knots, size_t count)
+{
+    return isValidRelation(degree, knots.size(), count) && isKnotVectorMonotonic(knots) &&
+           knots[degree] < knots[degree + 1] && knots[count - 1] < knots[count];
 }
 
 /**
@@ -64,15 +74,7 @@ bool curveIsValid(unsigned int degree, const std::vector<T> &knots,
     {
         return false;
     }
-    if (!isValidRelation(degree, knots.size(), control_points.size()))
-    {
-        return false;
-    }
-    if (!isKnotVectorMonotonic(knots))
-    {
-        return false;
-    }
-    return true;
+    return isValidKnotVector(degree, knots, control_points.size());
 }
 
 /**
@@ -87,15 +89,8 @@ template <typename T>
 bool curveIsValid(unsigned int degree, const std::vector<T> &knots,
                   const std::vector<glm::vec<3, T>> &control_points, const std::vector<T> &weights)
 {
-    if (!isValidRelation(degree, knots.size(), control_points.size()))
-    {
-        return false;
-    }
-    if (weights.size() != control_points.size())
-    {
-        return false;
-    }
-    return true;
+    return curveIsValid(degree, knots, control_points) &&
+           weights.size() == control_points.size();
 }
 
 /**
@@ -116,16 +111,8 @@ bool surfaceIsValid(unsigned int degree_u, unsigned int degree_v, const std::vec
     {
         return false;
     }
-    if (!isValidRelation(degree_u, knots_u.size(), control_points.rows()) ||
-        !isValidRelation(degree_v, knots_v.size(), control_points.cols()))
-    {
-        return false;
-    }
-    if (!isKnotVectorMonotonic(knots_u) || !isKnotVectorMonotonic(knots_v))
-    {
-        return false;
-    }
-    return true;
+    return isValidKnotVector(degree_u, knots_u, control_points.rows()) &&
+           isValidKnotVector(degree_v, knots_v, control_points.cols());
 }
 
 /**

@@ -1,13 +1,11 @@
-cmake_minimum_required(VERSION 3.5)
+cmake_minimum_required(VERSION 3.8)
 project(tinynurbs LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 14)
 set(CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/modules/")
 
 set(BUILD_TESTS ON CACHE BOOL "Build unit tests")
 set(GLM_ROOT_DIR "" CACHE STRING "Root directory of GLM (>=0.9.9)")
 set(TINYNURBS_USE_OWN_GLM ON CACHE BOOL "Use own GLM library from submodule")
-message(STATUS "Variable from cache: ${GLM_ROOT_DIR}")
 
 if(NOT TINYNURBS_USE_OWN_GLM)
     find_package(GLM 0.9.9 REQUIRED MODULE)
@@ -29,7 +27,8 @@ source_group("Header Files" FILES ${HEADER_FILES})
 source_group("CMake Files" FILES CMakeLists.txt)
 
 add_library(tinynurbs INTERFACE)
-add_library(tinynurbs::tinynurbs ALIAS tinynurbs )
+add_library(tinynurbs::tinynurbs ALIAS tinynurbs)
+target_compile_features(tinynurbs INTERFACE cxx_std_14)
 if(NOT TINYNURBS_USE_OWN_GLM)
     target_link_libraries(tinynurbs INTERFACE glm)
 else()

@@ -230,3 +230,37 @@ TEST_CASE("surfaceReadOBJ and surfaceSaveOBJ (non-rational)", "[surface, non-rat
         }
     }
 }
+TEST_CASE("Surface normals are unit length across model scales", "[surface, evaluate]")
+{
+    tinynurbs::Surface<float> surface;
+    surface.degree_u = surface.degree_v = 1;
+    surface.knots_u = surface.knots_v = {0, 0, 1, 1};
+    surface.control_points.resize(2, 2);
+
+    for (float scale : {1e-24f, 1e-4f, 1.0f, 1e24f})
+    {
+        for (size_t i = 0; i < 2; ++i)
+        {
+            for (size_t j = 0; j < 2; ++j)
+            {
+                surface.control_points(i, j) = glm::vec3(i * scale, j * scale, 0);
+            }
+        }
+        const auto normal = tinynurbs::surfaceNormal(surface, 0.5f, 0.5f);
+        REQUIRE(normal.z == Approx(-1.0f));
+        const tinynurbs::RationalSurface<float> rational(surface);
+        REQUIRE(tinynurbs::surfaceNormal(rational, 0.5f, 0.5f).z == Approx(-1.0f));
+    }
+
+    surface.control_points(0, 1) = surface.control_points(0, 0);
+    surface.control_points(1, 1) = surface.control_points(1, 0);
+    REQUIRE(glm::length(tinynurbs::surfaceNormal(surface, 0.5f, 0.5f)) == 0.0f);
+}
+
+TEST_CASE("Surface OBJ rejects incomplete control grids", "[surface, obj]")
+{
+    const char *records = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\ncstype bspline\ndeg 1 1\n"
+                          "surf 0 1 0 1 1 2 3\nparm u 0 0 1 1\nparm v 0 0 1 1\nend\n";
+    std::istringstream input(records);
+    REQUIRE_THROWS_AS(tinynurbs::surfaceReadOBJ<double>(input), std::runtime_error);
+}

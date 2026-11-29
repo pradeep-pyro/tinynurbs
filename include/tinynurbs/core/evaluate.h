@@ -15,6 +15,8 @@
 #include "glm/glm.hpp"
 #include "surface.h"
 #include "tinynurbs/util/array2.h"
+#include <algorithm>
+#include <cmath>
 #include <tuple>
 #include <vector>
 
@@ -25,6 +27,27 @@ namespace tinynurbs
 
 namespace internal
 {
+
+template <typename T>
+glm::vec<3, T> scaleDirection(glm::vec<3, T> vector)
+{
+    const T scale = std::max({std::abs(vector.x), std::abs(vector.y), std::abs(vector.z)});
+    if (scale != T(0))
+    {
+        vector /= scale;
+    }
+    return vector;
+}
+
+template <typename T>
+glm::vec<3, T> normalFromDerivatives(const array2<glm::vec<3, T>> &derivatives)
+{
+    const auto dv = scaleDirection(derivatives(0, 1));
+    const auto du = scaleDirection(derivatives(1, 0));
+    const auto normal = scaleDirection(glm::cross(dv, du));
+    const T length = glm::length(normal);
+    return length == T(0) ? normal : normal / length;
+}
 
 /**
  * Evaluate point on a nonrational NURBS curve
@@ -543,22 +566,15 @@ std::tuple<glm::vec<3, T>, glm::vec<3, T>> surfaceTangent(const RationalSurface<
 }
 
 /**
- * Evaluate the normal a non-rational surface at the given parameters
+ * Evaluate the normal of a non-rational surface at the given parameters
  * @param[in] srf Surface object
  * @param u Parameter in the u-direction
  * @param v Parameter in the v-direction
- * @param[inout] normal Unit normal at of the surface at (u, v)
+ * @return Unit normal, or the zero vector for a singular surface point.
  */
 template <typename T> glm::vec<3, T> surfaceNormal(const Surface<T> &srf, T u, T v)
 {
-    array2<glm::vec<3, T>> ptder = surfaceDerivatives(srf, 1, u, v);
-    glm::vec<3, T> n = glm::cross(ptder(0, 1), ptder(1, 0));
-    T n_len = glm::length(n);
-    if (!util::close(n_len, T(0)))
-    {
-        n /= n_len;
-    }
-    return n;
+    return internal::normalFromDerivatives(surfaceDerivatives(srf, 1, u, v));
 }
 
 /**
@@ -566,18 +582,11 @@ template <typename T> glm::vec<3, T> surfaceNormal(const Surface<T> &srf, T u, T
  * @param[in] srf Rational Surface object
  * @param u Parameter in the u-direction
  * @param v Parameter in the v-direction
- * @return Unit normal at of the surface at (u, v)
+ * @return Unit normal, or the zero vector for a singular surface point.
  */
 template <typename T> glm::vec<3, T> surfaceNormal(const RationalSurface<T> &srf, T u, T v)
 {
-    array2<glm::vec<3, T>> ptder = surfaceDerivatives(srf, 1, u, v);
-    glm::vec<3, T> n = glm::cross(ptder(0, 1), ptder(1, 0));
-    T n_len = glm::length(n);
-    if (!util::close(n_len, T(0)))
-    {
-        n /= n_len;
-    }
-    return n;
+    return internal::normalFromDerivatives(surfaceDerivatives(srf, 1, u, v));
 }
 
 } // namespace tinynurbs
