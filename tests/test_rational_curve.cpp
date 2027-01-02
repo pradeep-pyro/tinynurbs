@@ -145,3 +145,108 @@ TEST_CASE("curveReadOBJ and curveSaveOBJ (rational)", "[curve, rational, obj]")
         REQUIRE(crv.weights[i] == Approx(read_crv.weights[i]));
     }
 }
+
+TEST_CASE("Multi-span and high-degree rational curve evaluation", "[curve, rational, evaluate]")
+{
+    for (unsigned int deg : {2u, 3u, 15u, 16u})
+    {
+        const size_t n_cp = deg + 6;
+        tinynurbs::RationalCurve3d crv;
+        crv.degree = deg;
+        crv.knots.resize(n_cp + deg + 1, 0.0);
+        const size_t n_internal = n_cp - deg - 1;
+        for (size_t i = 0; i < n_internal; ++i)
+        {
+            crv.knots[deg + 1 + i] = static_cast<double>(i + 1) / static_cast<double>(n_internal + 1);
+        }
+        for (size_t i = n_cp; i < crv.knots.size(); ++i)
+        {
+            crv.knots[i] = 1.0;
+        }
+        crv.control_points.resize(n_cp);
+        crv.weights.resize(n_cp);
+        for (size_t i = 0; i < n_cp; ++i)
+        {
+            const double t = static_cast<double>(i) / static_cast<double>(n_cp - 1);
+            crv.control_points[i] = glm::dvec3(t * 4.0, std::sin(3.0 * t), std::cos(2.0 * t));
+            crv.weights[i] = 0.5 + 0.25 * static_cast<double>(i % 4);
+        }
+
+        const tinynurbs::Curve3d ncrv(crv);
+        for (double u : {0.0, 0.23, 0.5, 0.77, 1.0})
+        {
+            const int span = tinynurbs::findSpan(deg, crv.knots, u);
+            const auto basis = tinynurbs::bsplineBasis(deg, span, crv.knots, u);
+            double sum_n = 0.0;
+            for (double v : basis)
+            {
+                sum_n += v;
+            }
+            REQUIRE(sum_n == Approx(1.0).margin(1e-12));
+            REQUIRE(tinynurbs::bsplineOneBasis(span, deg, crv.knots, u) ==
+                    Approx(basis[deg]).margin(1e-12));
+
+            // Compare active-span evaluation against full homogeneous linear combination
+            glm::dvec4 expected_hw(0.0);
+            glm::dvec3 expected_nonrat(0.0);
+            for (unsigned int j = 0; j <= deg; ++j)
+            {
+                const size_t idx = static_cast<size_t>(span - static_cast<int>(deg)) + j;
+                expected_nonrat += basis[j] * ncrv.control_points[idx];
+                expected_hw += basis[j] * glm::dvec4(crv.control_points[idx] * crv.weights[idx],
+                                                     crv.weights[idx]);
+            }
+            const glm::dvec3 expected_rat(expected_hw / expected_hw.w);
+
+            const glm::dvec3 pt_nonrat = tinynurbs::curvePoint(ncrv, u);
+            const glm::dvec3 pt_rat = tinynurbs::curvePoint(crv, u);
+            REQUIRE(glm::length(pt_nonrat - expected_nonrat) < 1e-12);
+            REQUIRE(glm::length(pt_rat - expected_rat) < 1e-12);
+
+            // Check num_ders > kSmallNumDers (4) and num_ders > deg (for deg = 2, 3)
+            const int nd = 4;
+            const auto nders = tinynurbs::curveDerivatives(ncrv, nd, u);
+            const auto rders = tinynurbs::curveDerivatives(crv, nd, u);
+            REQUIRE(nders.size() == static_cast<size_t>(nd + 1));
+            REQUIRE(rders.size() == static_cast<size_t>(nd + 1));
+            REQUIRE(glm::length(nders[0] - pt_nonrat) < 1e-12);
+            REQUIRE(glm::length(rders[0] - pt_rat) < 1e-12);
+            if (deg < static_cast<unsigned int>(nd))
+            {
+                REQUIRE(glm::length(nders[deg + 1]) == 0.0);
+            }
+
+            const glm::dvec3 ntgt = tinynurbs::curveTangent(ncrv, u);
+            const glm::dvec3 rtgt = tinynurbs::curveTangent(crv, u);
+            REQUIRE(glm::length(ntgt - glm::normalize(nders[1])) < 1e-12);
+            REQUIRE(glm::length(rtgt - glm::normalize(rders[1])) < 1e-12);
+
+            // Verify first derivative matches finite difference at interior parameter
+            if (u == 0.23 || u == 0.77)
+            {
+                const double h = 1e-7;
+                const glm::dvec3 fd =
+                    (tinynurbs::curvePoint(crv, u + h) - tinynurbs::curvePoint(crv, u - h)) /
+                    (2.0 * h);
+                REQUIRE(glm::length(rders[1] - fd) < 1e-5);
+            }
+        }
+    }
+
+    // Check exact k == deg derivative scaling and k > deg zeroing on a quadratic Bezier
+    const tinynurbs::Curve3d quad(2, {0.0, 0.0, 0.0, 1.0, 1.0, 1.0},
+                                  {{0.0, 0.0, 0.0}, {1.0, 2.0, 0.0}, {2.0, 0.0, 0.0}});
+    const auto qdb = tinynurbs::bsplineDerBasis(2, 2, quad.knots, 0.5, 3);
+    REQUIRE(qdb(2, 0) == Approx(2.0));
+    REQUIRE(qdb(2, 1) == Approx(-4.0));
+    REQUIRE(qdb(2, 2) == Approx(2.0));
+    for (size_t j = 0; j < 3; ++j)
+    {
+        REQUIRE(qdb(3, j) == 0.0);
+        REQUIRE_FALSE(std::signbit(qdb(3, j)));
+    }
+    const auto qders = tinynurbs::curveDerivatives(quad, 3, 0.5);
+    REQUIRE(qders[2].x == Approx(0.0).margin(1e-12));
+    REQUIRE(qders[2].y == Approx(-8.0));
+    REQUIRE(glm::length(qders[3]) == 0.0);
+}

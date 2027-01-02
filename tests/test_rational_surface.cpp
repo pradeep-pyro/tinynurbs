@@ -250,3 +250,112 @@ TEST_CASE("surfaceReadOBJ and surfaceSaveOBJ (rational)", "[surface, obj]")
         }
     }
 }
+
+TEST_CASE("Multi-span and high-degree rational surface evaluation", "[surface, rational, evaluate]")
+{
+    for (unsigned int deg : {2u, 3u, 15u, 16u})
+    {
+        const size_t n = deg + 3;
+        tinynurbs::RationalSurface3d srf;
+        srf.degree_u = deg;
+        srf.degree_v = deg;
+        srf.knots_u.resize(n + deg + 1, 0.0);
+        const size_t n_internal = n - deg - 1;
+        for (size_t i = 0; i < n_internal; ++i)
+        {
+            srf.knots_u[deg + 1 + i] =
+                static_cast<double>(i + 1) / static_cast<double>(n_internal + 1);
+        }
+        for (size_t i = n; i < srf.knots_u.size(); ++i)
+        {
+            srf.knots_u[i] = 1.0;
+        }
+        srf.knots_v = srf.knots_u;
+        srf.control_points.resize(n, n);
+        srf.weights.resize(n, n);
+        for (size_t i = 0; i < n; ++i)
+        {
+            for (size_t j = 0; j < n; ++j)
+            {
+                const double fi = static_cast<double>(i) / static_cast<double>(n - 1);
+                const double fj = static_cast<double>(j) / static_cast<double>(n - 1);
+                srf.control_points(i, j) =
+                    glm::dvec3(fi * 3.0, fj * 3.0, 0.4 * std::sin(2.5 * fi + fj));
+                srf.weights(i, j) = 0.6 + 0.2 * static_cast<double>((i + 2 * j) % 4);
+            }
+        }
+
+        const tinynurbs::Surface3d nsrf(srf);
+        for (double u : {0.0, 0.31, 0.82, 1.0})
+        {
+            for (double v : {0.0, 0.27, 0.73, 1.0})
+            {
+                const int su = tinynurbs::findSpan(deg, srf.knots_u, u);
+                const int sv = tinynurbs::findSpan(deg, srf.knots_v, v);
+                const auto Nu = tinynurbs::bsplineBasis(deg, su, srf.knots_u, u);
+                const auto Nv = tinynurbs::bsplineBasis(deg, sv, srf.knots_v, v);
+
+                glm::dvec4 expected_hw(0.0);
+                glm::dvec3 expected_nonrat(0.0);
+                for (unsigned int l = 0; l <= deg; ++l)
+                {
+                    glm::dvec4 tmp_hw(0.0);
+                    glm::dvec3 tmp_nr(0.0);
+                    const size_t col = static_cast<size_t>(sv - static_cast<int>(deg)) + l;
+                    for (unsigned int k = 0; k <= deg; ++k)
+                    {
+                        const size_t row = static_cast<size_t>(su - static_cast<int>(deg)) + k;
+                        tmp_nr += Nu[k] * nsrf.control_points(row, col);
+                        tmp_hw += Nu[k] * glm::dvec4(srf.control_points(row, col) *
+                                                         srf.weights(row, col),
+                                                     srf.weights(row, col));
+                    }
+                    expected_nonrat += Nv[l] * tmp_nr;
+                    expected_hw += Nv[l] * tmp_hw;
+                }
+                const glm::dvec3 expected_rat(expected_hw / expected_hw.w);
+
+                const glm::dvec3 p_nr = tinynurbs::surfacePoint(nsrf, u, v);
+                const glm::dvec3 p_r = tinynurbs::surfacePoint(srf, u, v);
+                REQUIRE(glm::length(p_nr - expected_nonrat) < 1e-12);
+                REQUIRE(glm::length(p_r - expected_rat) < 1e-12);
+
+                const int nd = (deg <= 3) ? 4 : 2;
+                const auto d_nr = tinynurbs::surfaceDerivatives(nsrf, nd, u, v);
+                const auto d_r = tinynurbs::surfaceDerivatives(srf, nd, u, v);
+                REQUIRE(glm::length(d_nr(0, 0) - p_nr) < 1e-12);
+                REQUIRE(glm::length(d_r(0, 0) - p_r) < 1e-12);
+
+                glm::dvec3 tu_nr, tv_nr, tu_r, tv_r;
+                std::tie(tu_nr, tv_nr) = tinynurbs::surfaceTangent(nsrf, u, v);
+                std::tie(tu_r, tv_r) = tinynurbs::surfaceTangent(srf, u, v);
+                REQUIRE(glm::length(tu_nr - glm::normalize(d_nr(1, 0))) < 1e-12);
+                REQUIRE(glm::length(tv_nr - glm::normalize(d_nr(0, 1))) < 1e-12);
+                REQUIRE(glm::length(tu_r - glm::normalize(d_r(1, 0))) < 1e-12);
+                REQUIRE(glm::length(tv_r - glm::normalize(d_r(0, 1))) < 1e-12);
+
+                const glm::dvec3 n_nr = tinynurbs::surfaceNormal(nsrf, u, v);
+                const glm::dvec3 n_r = tinynurbs::surfaceNormal(srf, u, v);
+                REQUIRE(glm::length(n_nr - glm::normalize(glm::cross(d_nr(0, 1), d_nr(1, 0)))) <
+                        1e-12);
+                REQUIRE(glm::length(n_r - glm::normalize(glm::cross(d_r(0, 1), d_r(1, 0)))) <
+                        1e-12);
+
+                if (u == 0.31 && v == 0.27)
+                {
+                    const double h = 1e-7;
+                    const glm::dvec3 fdu =
+                        (tinynurbs::surfacePoint(srf, u + h, v) -
+                         tinynurbs::surfacePoint(srf, u - h, v)) /
+                        (2.0 * h);
+                    const glm::dvec3 fdv =
+                        (tinynurbs::surfacePoint(srf, u, v + h) -
+                         tinynurbs::surfacePoint(srf, u, v - h)) /
+                        (2.0 * h);
+                    REQUIRE(glm::length(d_r(1, 0) - fdu) < 1e-5);
+                    REQUIRE(glm::length(d_r(0, 1) - fdv) < 1e-5);
+                }
+            }
+        }
+    }
+}
